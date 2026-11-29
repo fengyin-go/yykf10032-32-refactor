@@ -79,3 +79,15 @@ body { margin: 0; background: #f6f8fb; color: #1f2937; }
 .flow-item:last-child { border-bottom: none; }
 .flow-direction { font-weight: 600; min-width: 180px; color: var(--brand); }
 .flow-desc { color: var(--muted); }
+/* 联动回执面板 */
+.receipt-panel { margin: 12px 0; padding: 12px 14px; background: #fff; border: 1px solid var(--border); border-radius: 8px; }
+.receipt-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.receipt-head h3 { margin: 0; font-size: 14px; }
+.receipt-table { margin-top: 8px; }
+.receipt-error { max-width: 320px; color: var(--muted); }
+.receipt-status { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+.receipt-成功 { background: #dcfae6; color: #15803d; }
+.receipt-已补做 { background: #e0f2fe; color: #0369a1; }
+.receipt-失败 { background: #fee2e2; color: #b42318; }
+.receipt-受理中 { background: #f1f5f9; color: var(--muted); }
+.action-text { color: #15803d; }

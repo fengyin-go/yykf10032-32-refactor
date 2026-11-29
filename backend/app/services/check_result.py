@@ -1,10 +1,15 @@
-"""巡检记录领域服务：审核通过后触发跨模块数据流，异常时自动创建故障上报。"""
+"""巡检记录领域服务：审核通过后触发跨模块数据流，异常时自动创建故障上报。
+
+联动受理统一走 app.linkage 共用层：
+- 正常审核不创建故障，也不登记故障联动回执；
+- 异常审核仍按原字段生成故障上报草稿，成功/失败都有联动回执；
+- 已审核但故障写入失败时，可凭失败回执从原动作补办（retry_linkage）。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from app.services.base import BaseModuleService
-from app.services.data_flow import run_all_flows_for_module
 
 
 class CheckResultService(BaseModuleService):
@@ -20,7 +25,8 @@ class CheckResultService(BaseModuleService):
     def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
         entry, message = super().run_action(entry_id, action)
         if entry is not None and action == "审核结果":
-            downstream = run_all_flows_for_module(self.MODULE, entry)
-            if downstream:
-                message += f"，已联动触发{len(downstream)}条跨模块数据流"
+            successes, failures = self.run_linkages(entry)
+            suffix = self.linkage_message(successes, failures)
+            if suffix:
+                message += f"，{suffix}"
         return entry, message

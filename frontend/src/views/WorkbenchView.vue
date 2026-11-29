@@ -77,6 +77,10 @@
           <span>{{ field }}</span>
           <input v-model="createValues[field]" :data-testid="`create-${field}`" required />
         </label>
+        <label v-if="meta.key === 'fault_report'" class="create-field">
+          <span>关联巡检记录ID（手工补录同次巡检时填写，普通登记留空）</span>
+          <input v-model="linkageRefInput" data-testid="create-linkage-ref" placeholder="例如 9" />
+        </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
           <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
@@ -85,6 +89,56 @@
         </div>
       </form>
     </div>
+
+    <!-- 联动回执：失败追查与再办理（巡检记录/故障上报） -->
+    <section v-if="receiptCapable" class="receipt-panel" data-testid="linkage-panel">
+      <header class="receipt-head">
+        <h3>联动回执（受理 · 失败追查 · 再办理）</h3>
+        <button class="btn" type="button" data-testid="refresh-receipts" @click="loadReceipts">
+          刷新回执
+        </button>
+      </header>
+      <p v-if="!receipts.length" class="page-desc">暂无联动回执：正常审核不创建故障，异常联动成功或失败后在此追查。</p>
+      <table v-else class="data-table receipt-table">
+        <thead>
+          <tr>
+            <th>数据流</th>
+            <th>来源记录</th>
+            <th>目标记录</th>
+            <th>来源类型</th>
+            <th>回执状态</th>
+            <th>尝试次数</th>
+            <th>失败原因 / 补办说明</th>
+            <th>再办理</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="receipt in receipts" :key="receipt.id" :data-testid="`receipt-${receipt.id}`">
+            <td>{{ flowLabel(receipt.flow_key) }}</td>
+            <td>{{ receipt.source_module }}#{{ receipt.source_id }}</td>
+            <td>{{ receipt.target_id === null ? '未落地' : `${receipt.target_module}#${receipt.target_id}` }}</td>
+            <td>{{ receipt.origin }}</td>
+            <td>
+              <span :class="['receipt-status', `receipt-${receipt.status}`]">{{ receipt.status }}</span>
+            </td>
+            <td>{{ receipt.attempts }}</td>
+            <td class="receipt-error">{{ receipt.error || receipt.recovery || '—' }}</td>
+            <td>
+              <button
+                v-if="receipt.status === '失败' && receipt.origin !== '手工补录'"
+                class="link"
+                type="button"
+                :data-testid="`retry-${receipt.id}`"
+                @click="retryReceipt(receipt)"
+              >
+                补办联动
+              </button>
+              <span v-else class="page-desc">—</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
 
     <!-- 跨模块数据流联动展示 -->
     <details v-if="dataFlows.length" class="data-flow-panel">
@@ -105,6 +159,7 @@
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
+      <span v-else-if="actionMessage" class="action-text">{{ actionMessage }}</span>
     </footer>
   </section>
 </template>
@@ -116,11 +171,13 @@ import {
   createEntry,
   downloadEntries,
   listEntries,
+  listLinkageReceipts,
   moduleMeta,
+  retryLinkage,
   runAction as applyAction,
 } from '@/api/backend-service'
 import { MODULES } from '@/data/modules'
-import type { EntryRow } from '@/data/types'
+import type { EntryRow, LinkageReceipt } from '@/data/types'
 
 // 跨模块数据流定义
 const DATA_FLOW_DEFS: Record<string, { key: string, name: string, desc: string, source: string, target: string }> = {
@@ -143,11 +200,23 @@ const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const actionMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const linkageRefInput = ref('')
+
+// 接入统一回执台账的模块：巡检记录、故障上报
+const receiptCapable = computed(() =>
+  ['check_result', 'fault_report'].includes(meta.key),
+)
+const receipts = ref<LinkageReceipt[]>([])
+
+function flowLabel(flowKey: string): string {
+  return DATA_FLOW_DEFS[flowKey]?.name ?? flowKey
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -188,6 +257,7 @@ async function exportRows() {
 
 function openCreate() {
   createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  linkageRefInput.value = ''
   errorMessage.value = ''
   showCreate.value = true
 }
@@ -196,10 +266,16 @@ async function submitCreate() {
   creating.value = true
   errorMessage.value = ''
   try {
-    const result = await createEntry(meta.key, createValues.value)
+    const trimmedRef = linkageRefInput.value.trim()
+    const linkageRef = meta.key === 'fault_report' && trimmedRef
+      ? Number(trimmedRef)
+      : undefined
+    const result = await createEntry(meta.key, createValues.value, linkageRef)
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
     await reload()
+    if (receiptCapable.value) await loadReceipts()
+    actionMessage.value = result.message
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '登记失败'
   } finally {
@@ -209,12 +285,42 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  actionMessage.value = ''
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
     await reload()
+    if (receiptCapable.value) await loadReceipts()
+    // 联动结果以实际回执为准：后端消息会区分成功与失败
+    actionMessage.value = result.message
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function loadReceipts() {
+  try {
+    receipts.value = await listLinkageReceipts({ source_module: meta.key })
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '联动回执读取失败'
+  }
+}
+
+async function retryReceipt(receipt: LinkageReceipt) {
+  errorMessage.value = ''
+  actionMessage.value = ''
+  try {
+    const result = await retryLinkage(
+      receipt.source_module,
+      receipt.source_id,
+      receipt.flow_key,
+    )
+    if (!result.ok) throw new Error(result.message)
+    actionMessage.value = result.message
+    await Promise.all([reload(), loadReceipts()])
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '补办失败'
+    await loadReceipts()
   }
 }
 
@@ -229,5 +335,8 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  if (receiptCapable.value) await loadReceipts()
+})
 </script>

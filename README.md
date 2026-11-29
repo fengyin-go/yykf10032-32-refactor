@@ -16,12 +16,31 @@
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/linkage.py   联动回执追查与再办理接口
+│   ├── app/linkage.py        共用受理、失败追查、补办入口与回执台账
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
 │   ├── app/services/base.py     共享服务骨架
 │   └── app/store.py          内存数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
 ```
+
+## 联动受理、失败追查与再办理
+
+巡检记录审核、故障上报确认触发的下游写入统一走 `app/linkage.py`：
+
+- 受理：动作触发数据流前先登记联动回执（`linkage_receipt` 表），成功记
+  「成功」，失败按实际回执记「失败」并保留原因；动作本身的成功不被联动
+  失败掩盖，第一次失败时不会谎报联动成功。
+- 追查：`GET /api/linkage-receipts` 可按数据流、来源记录、目标记录、状态
+  筛选；回执区分「自动联动」「手工补录」「巡检补办」三种来源。
+- 再办理：失败回执可通过 `POST /api/linkage-receipts/retry`（或服务层
+  `retry_linkage`）从原动作补办。若主管已从故障上报手工登记同次巡检，
+  补办沿用手工单据，不再重复建单。
+- 去重：确认故障时按巡检来源核对，同一次巡检最多一张正式故障（已确认）
+  继续派单；无巡检来源的故障不受影响。
+- 手工补录：故障上报登记携带 `linkage_ref`（巡检记录 ID）时，后端核对
+  设备与巡检来源一致，并写入「手工补录」回执。
 
 ## 启动
 

@@ -24,6 +24,8 @@ class ActionResult(BaseModel):
 class EntryPayload(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
     remark: str | None = None
+    # 手工登记故障时携带的同次巡检记录 ID，用于来源核对与手工补录回执
+    linkage_ref: int | None = None
 
 
 class ActionPayload(BaseModel):

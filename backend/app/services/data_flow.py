@@ -387,3 +387,63 @@ def run_all_flows_for_module(module: str, entry: dict[str, Any]) -> list[dict[st
             except Exception:
                 pass
     return results
+
+
+# =============================================================================
+# 共用联动层接入：统一分派与适用性判定
+# =============================================================================
+
+def dispatch_flow(flow_key: str, entry: dict[str, Any]) -> dict[str, Any] | None:
+    """共用受理层调用的数据流分派入口。
+
+    与 run_all_flows_for_module 的静默吞异常不同，这里失败直接抛出
+    LinkageWriteError，由 app.linkage 落失败回执，异常处理以实际回执为准。
+    """
+    from app.linkage import LinkageWriteError, consume_failure
+
+    flow_def = DATA_FLOWS.get(flow_key)
+    if flow_def is None:
+        raise LinkageWriteError(f"数据流 {flow_key} 未登记")
+
+    reason = consume_failure(flow_key)
+    if reason is not None:
+        # 模拟下游写入失败：故障注入仅对下一次受理生效
+        raise LinkageWriteError(f"{flow_def['name']}联动写入失败：{reason}")
+
+    return flow_def["trigger"](entry)
+
+
+def flow_applies(flow_key: str, entry: dict[str, Any]) -> bool:
+    """判定某条数据流对当前记录是否适用（不适用则不登记回执、不建下游单）。"""
+    if flow_key == "check_result_to_fault_report":
+        check_value = str(entry.get("检查结果", ""))
+        abnormal_desc = str(entry.get("异常描述", ""))
+        return (
+            entry.get("status") == "审核通过"
+            and (
+                "异常" in check_value
+                or "异常" in abnormal_desc
+                or bool(entry.get("abnormal"))
+            )
+        )
+    if flow_key == "check_result_to_patrol_task":
+        return entry.get("status") == "审核通过" and bool(
+            str(entry.get("关联任务", "")).strip())
+    if flow_key == "fault_to_repair_order":
+        return entry.get("status") == "已确认"
+
+    flow_def = DATA_FLOWS.get(flow_key)
+    return flow_def is not None
+
+
+def find_receipt_flow_keys(module: str) -> list[str]:
+    """返回某来源模块接入共用回执层的数据流 key（保持登记顺序）。"""
+    return [key for key, flow in DATA_FLOWS.items() if flow["source"] == module
+            and key in _RECEIPT_ENABLED_FLOWS]
+
+
+_RECEIPT_ENABLED_FLOWS = {
+    "check_result_to_fault_report",
+    "check_result_to_patrol_task",
+    "fault_to_repair_order",
+}

@@ -86,6 +86,16 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
+    # 故障上报携带同次巡检 ID 时走手工补录受理：先核对来源与联动回执
+    if module == "fault_report" and payload.linkage_ref is not None:
+        manual = getattr(service, "create_manual_entry", None)
+        if callable(manual):
+            entry, message = manual(payload.values, payload.linkage_ref)
+            if entry is None:
+                return ActionResult(ok=False, message=message)
+            return ActionResult(ok=True,
+                                message=f"{service.ENTITY}已登记（手工补录）",
+                                entry=entry)
     entry, missing = service.create_entry(payload.values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")

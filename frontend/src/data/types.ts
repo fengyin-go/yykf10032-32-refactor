@@ -30,6 +30,23 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  entry?: EntryRow | Record<string, string | number | boolean | null> | null
+}
+
+export type LinkageReceipt = {
+  id: number
+  flow_key: string
+  source_module: string
+  source_id: number
+  target_module: string
+  target_id: number | null
+  status: string
+  origin: string
+  error: string
+  attempts: number
+  recovery: string
+  created_at: string
+  updated_at: string
 }
 
 export type OverviewResult = {

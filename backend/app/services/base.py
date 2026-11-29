@@ -3,6 +3,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.linkage import (
+    RECEIPT_FAILED,
+    LinkageWriteError,
+    accept_linkage,
+    find_auto_receipt,
+    retry_linkage,
+)
+from app.services.data_flow import (
+    DATA_FLOWS,
+    dispatch_flow,
+    find_receipt_flow_keys,
+    flow_applies,
+)
 from app.store import store
 
 
@@ -70,6 +83,82 @@ class BaseModuleService:
         entry["pending"] = target != self.STATUS_ORDER[-1]
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
         return entry, f"{self.ENTITY}已{action}"
+
+    # ------------------------------------------------------------------
+    # 共用联动入口：受理、失败追查与再办理
+    # ------------------------------------------------------------------
+
+    def linkage_flow_keys(self) -> list[str]:
+        """本模块接入统一回执台账的数据流，子类可覆盖。"""
+        return find_receipt_flow_keys(self.MODULE)
+
+    def run_linkages(self, entry: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+        """受理本动作触发的全部联动，返回（成功回执列表，失败说明列表）。
+
+        每条联动都以实际回执为准：成功有成功回执，失败有失败回执和原因，
+        调用方不得把失败计入联动成功。
+        """
+        successes: list[dict[str, Any]] = []
+        failures: list[str] = []
+        scoped = dict(entry)
+        scoped["_module"] = self.MODULE
+        for flow_key in self.linkage_flow_keys():
+            flow_def = DATA_FLOWS[flow_key]
+            try:
+                receipt = accept_linkage(
+                    flow_key,
+                    scoped,
+                    target_module=str(flow_def["target"]),
+                    dispatch=lambda e, key=flow_key: dispatch_flow(key, e),
+                    applicable=lambda e, key=flow_key: flow_applies(key, e),
+                )
+            except LinkageWriteError as exc:
+                failures.append(f"{flow_def['name']}联动失败（{exc}）")
+                continue
+            if receipt is not None:
+                successes.append(receipt)
+        return successes, failures
+
+    @staticmethod
+    def linkage_message(successes: list[dict[str, Any]],
+                        failures: list[str]) -> str:
+        """把受理结果拼成动作提示后缀；全部失败时不得出现联动成功字样。"""
+        parts: list[str] = []
+        if successes:
+            parts.append(f"已联动触发{len(successes)}条跨模块数据流")
+        if failures:
+            parts.append("；".join(failures))
+            parts.append("可从联动回执追查并补办")
+        return "，".join(parts)
+
+    def retry_linkage(self, entry_id: int, flow_key: str) -> tuple[dict[str, Any] | None, str]:
+        """再办理入口：从原动作的失败回执重新受理一条联动。"""
+        entry = store.find(self.MODULE, entry_id)
+        if entry is None:
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+        flow_def = DATA_FLOWS.get(flow_key)
+        if flow_def is None or flow_def["source"] != self.MODULE:
+            return None, f"数据流 {flow_key} 不属于{self.MODULE}的联动范围"
+        existing = find_auto_receipt(flow_key, self.MODULE, entry_id)
+        if existing is None:
+            return None, f"{self.ENTITY} {entry_id} 没有可补办的联动回执"
+        if existing.get("status") != RECEIPT_FAILED:
+            return existing, f"{flow_def['name']}回执状态为{existing.get('status')}，无需补办"
+        scoped = dict(entry)
+        scoped["_module"] = self.MODULE
+        try:
+            receipt = retry_linkage(
+                flow_key,
+                self.MODULE,
+                entry_id,
+                scoped,
+                target_module=str(flow_def["target"]),
+                dispatch=lambda e: dispatch_flow(flow_key, e),
+                applicable=lambda e: flow_applies(flow_key, e),
+            )
+        except LinkageWriteError as exc:
+            return None, f"{flow_def['name']}补办失败（{exc}），失败原因已更新到联动回执"
+        return receipt, f"{flow_def['name']}已补办，目标{flow_def['target']}#{receipt.get('target_id')}"
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""
